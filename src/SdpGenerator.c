@@ -391,6 +391,12 @@ static PSDP_OPTION getAttributesList(char*urlSafeAddr) {
         snprintf(payloadStr, sizeof(payloadStr), "%d", StreamConfig.fecPercentage);
         err |= addAttributeString(&optionHead, "x-ml-video.fecPercent", payloadStr);
     }
+
+    // Ask this fork's Sunshine for a video send rate of our own, if one was chosen
+    if (IS_SUNSHINE() && StreamConfig.videoSendRateMbps > 0) {
+        snprintf(payloadStr, sizeof(payloadStr), "%d", StreamConfig.videoSendRateMbps);
+        err |= addAttributeString(&optionHead, "x-ml-video.sendRateMbps", payloadStr);
+    }
     
     err |= addAttributeString(&optionHead, "x-nv-vqos[0].videoQualityScoreUpdateTime", "5000");
 

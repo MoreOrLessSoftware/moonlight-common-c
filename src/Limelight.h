@@ -112,6 +112,13 @@ typedef struct _STREAM_CONFIGURATION {
     // clientRefreshRateX100 as well, for hosts that don't know this one. Only this fork's
     // Sunshine reads it.
     int clientRefreshRateUhz;
+
+    // How fast Sunshine sends each video frame's packets, in Mbps, or 0 to leave it to the
+    // host's own setting (Video Send Rate, 800 Mbps by default). It's the rate within a frame,
+    // not an average: a frame goes out in its size divided by this, so set it below what the
+    // slowest link can carry rather than near the bitrate. Sunshine takes 100 to 100000. Only
+    // this fork's Sunshine reads it.
+    int videoSendRateMbps;
 } STREAM_CONFIGURATION, *PSTREAM_CONFIGURATION;
 
 // Use this function to zero the stream configuration when allocated on the stack or heap
