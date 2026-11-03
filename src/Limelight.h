@@ -105,6 +105,13 @@ typedef struct _STREAM_CONFIGURATION {
     // frame, from 0 (none) to 255. LiInitializeStreamConfiguration() sets it to -1,
     // which leaves it to the host's own setting. Other hosts ignore it.
     int fecPercentage;
+
+    // The exact frame rate for the host to run at, in microhertz (71831700 for 71.8317 fps), or
+    // 0 to leave it out. clientRefreshRateX100 only goes to hundredths, which at 72 fps can be
+    // 70 ppm off: frames then drift a whole vsync against ours every few minutes. Set
+    // clientRefreshRateX100 as well, for hosts that don't know this one. Only this fork's
+    // Sunshine reads it.
+    int clientRefreshRateUhz;
 } STREAM_CONFIGURATION, *PSTREAM_CONFIGURATION;
 
 // Use this function to zero the stream configuration when allocated on the stack or heap
@@ -1086,6 +1093,14 @@ void LiSetPartialFrameDeadline(bool enabled, int64_t offsetUs, int minReceivedPe
 // doesn't answer clock sync or hasn't yet. Safe to call from any thread while the video stream
 // is running. This is a Sunshine protocol extension.
 bool LiGetHostTimeOnLocalClock(uint64_t presentationTimeUs, uint64_t* localTimeUs);
+
+// How fast the host's clock runs against ours, in parts per million (positive when it runs
+// fast), from clock sync over the stream so far, and how many seconds of it that's from.
+// Frames the host paces at a rate on its clock arrive at that rate times (1 + ppm / 1e6) on
+// ours. Returns false until clock sync has spanned 30 seconds, or when the host doesn't answer
+// it. Safe to call from any thread while the video stream is running. This is a Sunshine
+// protocol extension.
+bool LiGetHostClockRate(double* ppm, double* spanSeconds);
 
 // This function requests an IDR frame from the host. Typically this is done using DR_NEED_IDR, but clients
 // processing frames asynchronously may need to reset their decoder state even after returning DR_OK for

@@ -65,6 +65,20 @@ static int partialDeadlineMinPercent;
 // Requests whose send times are kept to check replies against
 #define CLOCK_SYNC_SENT_SLOTS 16
 
+// How fast the host's clock runs against ours comes from a line through clock sync offsets
+// over the stream (LiGetHostClockRate()): the fastest exchange in each stretch this long, so
+// that queueing doesn't move the points
+#define CLOCK_RATE_BUCKET_US 5000000
+
+// Stretches whose fastest exchange took this much longer than the fastest of all are left out:
+// half of a round trip is how far off an offset can be, and at 1 ppm the clocks only drift
+// apart 30 us in 30 s
+#define CLOCK_RATE_MAX_EXTRA_RTT_US 1000
+
+// The rate is given once the line spans this long and has this many points
+#define CLOCK_RATE_MIN_SPAN_US 30000000
+#define CLOCK_RATE_MIN_POINTS 5
+
 // RTP video timestamps are 32 bits at 90 kHz, so presentationTimeUs wraps after this long
 #define RTP_TIMESTAMP_PERIOD_US (4294967296.0 * 1000.0 / 90.0)
 
@@ -83,6 +97,21 @@ static int64_t clockSyncOffsetUs;
 static uint64_t clockSyncHostUs;
 static uint32_t clockSyncSentSequence[CLOCK_SYNC_SENT_SLOTS];
 static uint64_t clockSyncSentUs[CLOCK_SYNC_SENT_SLOTS];
+
+// The current stretch's fastest exchange, on our clock at the middle of it
+static bool clockRateStretchValid;
+static int64_t clockRateStretchStartUs;
+static int64_t clockRateStretchRttUs;
+static int64_t clockRateStretchOffsetUs;
+static int64_t clockRateStretchLocalUs;
+static int64_t clockRateMinRttUs;
+
+// Least squares sums for the line, in seconds and microseconds from the first point
+static int clockRatePoints;
+static int64_t clockRateFirstLocalUs;
+static int64_t clockRateFirstOffsetUs;
+static int64_t clockRateLastLocalUs;
+static double clockRateSx, clockRateSy, clockRateSxx, clockRateSxy;
 
 // Initialize the video stream
 void initializeVideoStream(void) {
@@ -104,6 +133,75 @@ void initializeVideoStream(void) {
     clockSyncHostUs = 0;
     memset(clockSyncSentSequence, 0, sizeof(clockSyncSentSequence));
     memset(clockSyncSentUs, 0, sizeof(clockSyncSentUs));
+    clockRateStretchValid = false;
+    clockRateMinRttUs = INT64_MAX;
+    clockRatePoints = 0;
+    clockRateSx = clockRateSy = clockRateSxx = clockRateSxy = 0;
+}
+
+// Under clockSyncLock. Adds the stretch's fastest exchange to the line, unless it was too slow
+// to be trusted.
+static void addClockRatePoint(void) {
+    double x, y;
+
+    if (!clockRateStretchValid || clockRateStretchRttUs > clockRateMinRttUs + CLOCK_RATE_MAX_EXTRA_RTT_US) {
+        return;
+    }
+    if (clockRatePoints == 0) {
+        clockRateFirstLocalUs = clockRateStretchLocalUs;
+        clockRateFirstOffsetUs = clockRateStretchOffsetUs;
+    }
+    x = (double)(clockRateStretchLocalUs - clockRateFirstLocalUs) / 1000000.0;
+    y = (double)(clockRateStretchOffsetUs - clockRateFirstOffsetUs);
+    clockRateSx += x;
+    clockRateSy += y;
+    clockRateSxx += x * x;
+    clockRateSxy += x * y;
+    clockRatePoints++;
+    clockRateLastLocalUs = clockRateStretchLocalUs;
+}
+
+// Under clockSyncLock. An exchange that took rttUs, giving offsetUs at localUs on our clock.
+static void addClockRateSample(int64_t rttUs, int64_t offsetUs, int64_t localUs) {
+    if (rttUs < clockRateMinRttUs) {
+        clockRateMinRttUs = rttUs;
+    }
+    if (clockRateStretchValid && localUs - clockRateStretchStartUs >= CLOCK_RATE_BUCKET_US) {
+        addClockRatePoint();
+        clockRateStretchValid = false;
+    }
+    if (!clockRateStretchValid) {
+        clockRateStretchValid = true;
+        clockRateStretchStartUs = localUs;
+        clockRateStretchRttUs = INT64_MAX;
+    }
+    if (rttUs < clockRateStretchRttUs) {
+        clockRateStretchRttUs = rttUs;
+        clockRateStretchOffsetUs = offsetUs;
+        clockRateStretchLocalUs = localUs;
+    }
+}
+
+bool LiGetHostClockRate(double* ppm, double* spanSeconds) {
+    double n, denominator;
+    bool known = false;
+
+    PltLockMutex(&clockSyncLock);
+    if (clockRatePoints >= CLOCK_RATE_MIN_POINTS &&
+            clockRateLastLocalUs - clockRateFirstLocalUs >= CLOCK_RATE_MIN_SPAN_US) {
+        n = (double)clockRatePoints;
+        denominator = n * clockRateSxx - clockRateSx * clockRateSx;
+        if (denominator > 0) {
+            // The offset is the host's clock minus ours, so in microseconds a second it grows by
+            // the millionths the host's clock gains on ours
+            *ppm = (n * clockRateSxy - clockRateSx * clockRateSy) / denominator;
+            *spanSeconds = (double)(clockRateLastLocalUs - clockRateFirstLocalUs) / 1000000.0;
+            known = true;
+        }
+    }
+    PltUnlockMutex(&clockSyncLock);
+
+    return known;
 }
 
 // Clean up the video stream
@@ -173,6 +271,8 @@ static void handleClockSyncReply(PSS_CLOCK_SYNC_REPLY reply, uint64_t receivedUs
 
     // The midpoints of the two legs, assuming they take as long as each other
     offsetUs = (((int64_t)hostReceiveUs - (int64_t)clientSendUs) + ((int64_t)hostSendUs - (int64_t)receivedUs)) / 2;
+
+    addClockRateSample(rttUs, offsetUs, (int64_t)(clientSendUs / 2 + receivedUs / 2));
 
     clockSyncSamples[clockSyncNextSample].rttUs = rttUs;
     clockSyncSamples[clockSyncNextSample].offsetUs = offsetUs;

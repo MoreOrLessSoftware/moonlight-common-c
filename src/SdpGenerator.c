@@ -492,6 +492,12 @@ static PSDP_OPTION getAttributesList(char*urlSafeAddr) {
             err |= addAttributeString(&optionHead, "x-nv-video[0].clientRefreshRateX100", payloadStr);
         }
 
+        // The same rate to a millionth of a hertz, for this fork's Sunshine
+        if (IS_SUNSHINE() && StreamConfig.clientRefreshRateUhz > 0) {
+            snprintf(payloadStr, sizeof(payloadStr), "%d", StreamConfig.clientRefreshRateUhz);
+            err |= addAttributeString(&optionHead, "x-ml-video.clientRefreshRateUhz", payloadStr);
+        }
+
         snprintf(payloadStr, sizeof(payloadStr), "%d", audioChannelCount);
         err |= addAttributeString(&optionHead, "x-nv-audio.surround.numChannels", payloadStr);
         snprintf(payloadStr, sizeof(payloadStr), "%d", audioChannelMask);
