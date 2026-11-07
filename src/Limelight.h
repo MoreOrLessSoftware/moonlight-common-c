@@ -119,6 +119,13 @@ typedef struct _STREAM_CONFIGURATION {
     // slowest link can carry rather than near the bitrate. Sunshine takes 100 to 100000. Only
     // this fork's Sunshine reads it.
     int videoSendRateMbps;
+
+    // Asks Sunshine to encode exactly the slices per frame the video renderer asked for (see
+    // CAPABILITY_SLICES_PER_FRAME). This fork's Sunshine otherwise raises the slice count so it
+    // can send frames in parts as they encode, and some decoders can't take the extra slices:
+    // Amlogic's HEVC driver on the Chromecast with Google TV hangs, or kernel-panics the
+    // device. Only this fork's Sunshine reads it.
+    bool exactSlicesPerFrame;
 } STREAM_CONFIGURATION, *PSTREAM_CONFIGURATION;
 
 // Use this function to zero the stream configuration when allocated on the stack or heap

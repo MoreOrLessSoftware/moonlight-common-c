@@ -397,6 +397,11 @@ static PSDP_OPTION getAttributesList(char*urlSafeAddr) {
         snprintf(payloadStr, sizeof(payloadStr), "%d", StreamConfig.videoSendRateMbps);
         err |= addAttributeString(&optionHead, "x-ml-video.sendRateMbps", payloadStr);
     }
+
+    // Ask this fork's Sunshine not to add slices to the ones we ask for below
+    if (IS_SUNSHINE() && StreamConfig.exactSlicesPerFrame) {
+        err |= addAttributeString(&optionHead, "x-ml-video.exactSlices", "1");
+    }
     
     err |= addAttributeString(&optionHead, "x-nv-vqos[0].videoQualityScoreUpdateTime", "5000");
 
