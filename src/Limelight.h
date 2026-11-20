@@ -549,6 +549,20 @@ typedef void(*ConnListenerSetAdaptiveTriggers)(uint16_t controllerNumber, uint8_
 // This callback is invoked to set a controller's RGB LED (if present).
 typedef void(*ConnListenerSetControllerLED)(uint16_t controllerNumber, uint8_t r, uint8_t g, uint8_t b);
 
+// This callback is invoked to set a controller's player indicator LEDs (if present).
+//
+// solidMask and flashingMask hold one bit per player indicator (bit 0 = player 1 .. bit 3 = player 4).
+// When the host knows the exact DualSense pattern, ds5Leds has LI_DS5_PLAYER_LEDS_VALID set and
+// the five DualSense player LEDs (left to right) in bits 0..4; otherwise it is 0.
+#define LI_DS5_PLAYER_LEDS_VALID 0x80
+typedef void(*ConnListenerSetControllerPlayerLEDs)(uint16_t controllerNumber, uint8_t solidMask, uint8_t flashingMask, uint8_t ds5Leds);
+
+// This callback is invoked to set a controller's microphone mute LED (if present).
+#define LI_MIC_LED_OFF 0x00
+#define LI_MIC_LED_ON 0x01
+#define LI_MIC_LED_PULSE 0x02
+typedef void(*ConnListenerSetControllerMicLED)(uint16_t controllerNumber, uint8_t state);
+
 typedef struct _CONNECTION_LISTENER_CALLBACKS {
     ConnListenerStageStarting stageStarting;
     ConnListenerStageComplete stageComplete;
@@ -563,6 +577,8 @@ typedef struct _CONNECTION_LISTENER_CALLBACKS {
     ConnListenerSetMotionEventState setMotionEventState;
     ConnListenerSetControllerLED setControllerLED;
     ConnListenerSetAdaptiveTriggers setAdaptiveTriggers;
+    ConnListenerSetControllerPlayerLEDs setControllerPlayerLEDs;
+    ConnListenerSetControllerMicLED setControllerMicLED;
 } CONNECTION_LISTENER_CALLBACKS, *PCONNECTION_LISTENER_CALLBACKS;
 
 // Use this function to zero the connection callbacks when allocated on the stack or heap

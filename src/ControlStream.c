@@ -83,6 +83,16 @@ typedef struct _QUEUED_ASYNC_CALLBACK {
             uint8_t left[DS_EFFECT_PAYLOAD_SIZE];
             uint8_t right[DS_EFFECT_PAYLOAD_SIZE];
         } dsAdaptiveTrigger;
+        struct {
+            uint16_t controllerNumber;
+            uint8_t solidMask;
+            uint8_t flashingMask;
+            uint8_t ds5Leds;
+        } setPlayerLeds;
+        struct {
+            uint16_t controllerNumber;
+            uint8_t state;
+        } setMicLed;
     } data;
     LINKED_BLOCKING_QUEUE_ENTRY entry;
 } QUEUED_ASYNC_CALLBACK, *PQUEUED_ASYNC_CALLBACK;
@@ -140,6 +150,8 @@ static PPLT_CRYPTO_CONTEXT decryptionCtx;
 #define IDX_SET_MOTION_EVENT 10
 #define IDX_SET_RGB_LED 11
 #define IDX_DS_ADAPTIVE_TRIGGERS 12
+#define IDX_SET_PLAYER_LEDS 13
+#define IDX_SET_MIC_LED 14
 
 #define CONTROL_STREAM_TIMEOUT_SEC 10
 #define CONTROL_STREAM_LINGER_TIMEOUT_SEC 2
@@ -157,6 +169,9 @@ static const short packetTypesGen3[] = {
     -1,     // Rumble triggers (unused)
     -1,     // Set motion event (unused)
     -1,     // Set RGB LED (unused)
+    -1,     // Set Adaptive Triggers (unused)
+    -1,     // Set player indicator LEDs (unused)
+    -1,     // Set microphone mute LED (unused)
 };
 static const short packetTypesGen4[] = {
     0x0606, // Request IDR frame
@@ -171,6 +186,9 @@ static const short packetTypesGen4[] = {
     -1,     // Rumble triggers (unused)
     -1,     // Set motion event (unused)
     -1,     // Set RGB LED (unused)
+    -1,     // Set Adaptive Triggers (unused)
+    -1,     // Set player indicator LEDs (unused)
+    -1,     // Set microphone mute LED (unused)
 };
 static const short packetTypesGen5[] = {
     0x0305, // Start A
@@ -185,6 +203,9 @@ static const short packetTypesGen5[] = {
     -1,     // Rumble triggers (unused)
     -1,     // Set motion event (unused)
     -1,     // Set RGB LED (unused)
+    -1,     // Set Adaptive Triggers (unused)
+    -1,     // Set player indicator LEDs (unused)
+    -1,     // Set microphone mute LED (unused)
 };
 static const short packetTypesGen7[] = {
     0x0305, // Start A
@@ -199,6 +220,9 @@ static const short packetTypesGen7[] = {
     -1,     // Rumble triggers (unused)
     -1,     // Set motion event (unused)
     -1,     // Set RGB LED (unused)
+    -1,     // Set Adaptive Triggers (unused)
+    -1,     // Set player indicator LEDs (unused)
+    -1,     // Set microphone mute LED (unused)
 };
 static const short packetTypesGen7Enc[] = {
     0x0302, // Request IDR frame
@@ -214,6 +238,8 @@ static const short packetTypesGen7Enc[] = {
     0x5501, // Set motion event (Sunshine protocol extension)
     0x5502, // Set RGB LED (Sunshine protocol extension)
     0x5503, // Set Adaptive Triggers (Sunshine protocol extension)
+    0x5504, // Set player indicator LEDs (Sunshine protocol extension)
+    0x5505, // Set microphone mute LED (fork protocol extension)
 };
 
 static const char requestIdrFrameGen3[] = { 0, 0 };
@@ -1002,6 +1028,36 @@ static void asyncCallbackThreadFunc(void* context) {
                                                   queuedCb->data.setMotionEventState.motionType,
                                                   queuedCb->data.setMotionEventState.reportRateHz);
             break;
+        case IDX_SET_PLAYER_LEDS:
+        case IDX_SET_MIC_LED:
+            // Only the latest state of a controller's LEDs matters
+            while (LbqPeekQueueElement(&asyncCallbackQueue, (void**)&nextCb) == LBQ_SUCCESS) {
+                if (nextCb->typeIndex != queuedCb->typeIndex ||
+                        (queuedCb->typeIndex == IDX_SET_PLAYER_LEDS ?
+                         nextCb->data.setPlayerLeds.controllerNumber != queuedCb->data.setPlayerLeds.controllerNumber :
+                         nextCb->data.setMicLed.controllerNumber != queuedCb->data.setMicLed.controllerNumber)) {
+                    break;
+                }
+
+                if (LbqPollQueueElement(&asyncCallbackQueue, (void**)&nextCb) != LBQ_SUCCESS) {
+                    break;
+                }
+
+                free(queuedCb);
+                queuedCb = nextCb;
+            }
+
+            if (queuedCb->typeIndex == IDX_SET_PLAYER_LEDS) {
+                ListenerCallbacks.setControllerPlayerLEDs(queuedCb->data.setPlayerLeds.controllerNumber,
+                                                          queuedCb->data.setPlayerLeds.solidMask,
+                                                          queuedCb->data.setPlayerLeds.flashingMask,
+                                                          queuedCb->data.setPlayerLeds.ds5Leds);
+            }
+            else {
+                ListenerCallbacks.setControllerMicLED(queuedCb->data.setMicLed.controllerNumber,
+                                                      queuedCb->data.setMicLed.state);
+            }
+            break;
         case IDX_DS_ADAPTIVE_TRIGGERS:
             ListenerCallbacks.setAdaptiveTriggers(queuedCb->data.dsAdaptiveTrigger.controllerNumber,
                                                   queuedCb->data.dsAdaptiveTrigger.eventFlags,
@@ -1026,7 +1082,9 @@ static bool needsAsyncCallback(unsigned short packetType) {
            packetType == packetTypes[IDX_SET_MOTION_EVENT] ||
            packetType == packetTypes[IDX_SET_RGB_LED] ||
            packetType == packetTypes[IDX_HDR_INFO] ||
-           packetType == packetTypes[IDX_DS_ADAPTIVE_TRIGGERS];
+           packetType == packetTypes[IDX_DS_ADAPTIVE_TRIGGERS] ||
+           packetType == packetTypes[IDX_SET_PLAYER_LEDS] ||
+           packetType == packetTypes[IDX_SET_MIC_LED];
 }
 
 static void queueAsyncCallback(PNVCTL_ENET_PACKET_HEADER_V1 ctlHdr, int packetLength) {
@@ -1086,6 +1144,25 @@ static void queueAsyncCallback(PNVCTL_ENET_PACKET_HEADER_V1 ctlHdr, int packetLe
         BbGetBytes(&bb, queuedCb->data.dsAdaptiveTrigger.left, DS_EFFECT_PAYLOAD_SIZE);
         BbGetBytes(&bb, queuedCb->data.dsAdaptiveTrigger.right, DS_EFFECT_PAYLOAD_SIZE);
         queuedCb->typeIndex = IDX_DS_ADAPTIVE_TRIGGERS;
+    }
+    else if (ctlHdr->type == packetTypes[IDX_SET_PLAYER_LEDS]) {
+        BbGet16(&bb, &queuedCb->data.setPlayerLeds.controllerNumber);
+        BbGet8(&bb, &queuedCb->data.setPlayerLeds.solidMask);
+        BbGet8(&bb, &queuedCb->data.setPlayerLeds.flashingMask);
+
+        // The exact DualSense pattern is a trailing byte that only some hosts send
+        if (!BbGet8(&bb, &queuedCb->data.setPlayerLeds.ds5Leds) ||
+                !(queuedCb->data.setPlayerLeds.ds5Leds & LI_DS5_PLAYER_LEDS_VALID)) {
+            queuedCb->data.setPlayerLeds.ds5Leds = 0;
+        }
+
+        queuedCb->typeIndex = IDX_SET_PLAYER_LEDS;
+    }
+    else if (ctlHdr->type == packetTypes[IDX_SET_MIC_LED]) {
+        BbGet16(&bb, &queuedCb->data.setMicLed.controllerNumber);
+        BbGet8(&bb, &queuedCb->data.setMicLed.state);
+
+        queuedCb->typeIndex = IDX_SET_MIC_LED;
     }
     else {
         // Unhandled packet type from needsAsyncCallback()
