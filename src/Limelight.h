@@ -563,6 +563,21 @@ typedef void(*ConnListenerSetControllerPlayerLEDs)(uint16_t controllerNumber, ui
 #define LI_MIC_LED_PULSE 0x02
 typedef void(*ConnListenerSetControllerMicLED)(uint16_t controllerNumber, uint8_t state);
 
+// This callback is invoked when a gamepad connected to the host, not to this client, works the
+// client's overlay menu (a fork protocol extension). Registering it tells the host the client
+// takes this input.
+//
+// action is one of the LI_REMOTE_MENU_* values. Every call carries that gamepad's state as it is
+// now: its buttons as Moonlight button flags (A_FLAG, UP_FLAG, ...) and its left stick, with
+// up positive. For LI_REMOTE_MENU_TOGGLE, the client opens its overlay menu, or closes it when
+// it's open; the state is where the gamepad is as the menu opens, so buttons already held
+// aren't presses. LI_REMOTE_MENU_INPUT comes while the menu is open, each time the state
+// changes. LI_REMOTE_MENU_CLOSE asks for the menu to close (the gamepad went away).
+#define LI_REMOTE_MENU_TOGGLE 0x00
+#define LI_REMOTE_MENU_INPUT 0x01
+#define LI_REMOTE_MENU_CLOSE 0x02
+typedef void(*ConnListenerRemoteOverlayMenu)(uint8_t action, uint32_t buttonFlags, int16_t leftStickX, int16_t leftStickY);
+
 typedef struct _CONNECTION_LISTENER_CALLBACKS {
     ConnListenerStageStarting stageStarting;
     ConnListenerStageComplete stageComplete;
@@ -579,6 +594,7 @@ typedef struct _CONNECTION_LISTENER_CALLBACKS {
     ConnListenerSetAdaptiveTriggers setAdaptiveTriggers;
     ConnListenerSetControllerPlayerLEDs setControllerPlayerLEDs;
     ConnListenerSetControllerMicLED setControllerMicLED;
+    ConnListenerRemoteOverlayMenu remoteOverlayMenu;
 } CONNECTION_LISTENER_CALLBACKS, *PCONNECTION_LISTENER_CALLBACKS;
 
 // Use this function to zero the connection callbacks when allocated on the stack or heap
@@ -1131,6 +1147,12 @@ bool LiGetHostTimeOnLocalClock(uint64_t presentationTimeUs, uint64_t* localTimeU
 // it. Safe to call from any thread while the video stream is running. This is a Sunshine
 // protocol extension.
 bool LiGetHostClockRate(double* ppm, double* spanSeconds);
+
+// Tells the host whether the client's overlay menu is open, so the gamepads connected to the
+// host (see ConnListenerRemoteOverlayMenu) work the menu instead of the game while it is. Call
+// it each time the menu opens or closes, however that happened. Only Sunshine hosts get it;
+// this fork's Sunshine acts on it. Returns 0 on success. This is a fork protocol extension.
+int LiSendOverlayMenuState(bool open);
 
 // This function requests an IDR frame from the host. Typically this is done using DR_NEED_IDR, but clients
 // processing frames asynchronously may need to reset their decoder state even after returning DR_OK for

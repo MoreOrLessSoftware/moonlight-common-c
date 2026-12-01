@@ -43,6 +43,7 @@ extern SS_PING VideoPingPayload;
 extern uint32_t ControlConnectData;
 
 extern uint32_t SunshineFeatureFlags;
+extern bool RemoteOverlayMenuSupported;
 
 // Encryption flags shared by Sunshine and Moonlight in RTSP
 #define SS_ENC_CONTROL_V2 0x01
@@ -87,6 +88,10 @@ extern uint32_t EncryptionFeaturesEnabled;
 // Client feature flags for x-ml-general.featureFlags SDP attribute
 #define ML_FF_FEC_STATUS 0x01 // Client sends SS_FRAME_FEC_STATUS for frame losses
 #define ML_FF_SESSION_ID_V1 0x02 // Client supports X-SS-Ping-Payload and X-SS-Connect-Data
+#define ML_FF_REMOTE_OVERLAY_MENU 0x100 // Client takes overlay menu input from host gamepads (fork extension)
+
+// Fork control stream message the client sends with its overlay menu's state (one byte, 1 = open)
+#define ML_OVERLAY_MENU_STATE_PTYPE 0x5507
 
 #define UDP_RECV_POLL_TIMEOUT_MS 100
 

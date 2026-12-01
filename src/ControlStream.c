@@ -93,6 +93,12 @@ typedef struct _QUEUED_ASYNC_CALLBACK {
             uint16_t controllerNumber;
             uint8_t state;
         } setMicLed;
+        struct {
+            uint8_t action;
+            uint32_t buttonFlags;
+            int16_t leftStickX;
+            int16_t leftStickY;
+        } remoteOverlayMenu;
     } data;
     LINKED_BLOCKING_QUEUE_ENTRY entry;
 } QUEUED_ASYNC_CALLBACK, *PQUEUED_ASYNC_CALLBACK;
@@ -152,6 +158,7 @@ static PPLT_CRYPTO_CONTEXT decryptionCtx;
 #define IDX_DS_ADAPTIVE_TRIGGERS 12
 #define IDX_SET_PLAYER_LEDS 13
 #define IDX_SET_MIC_LED 14
+#define IDX_REMOTE_OVERLAY_MENU 15
 
 #define CONTROL_STREAM_TIMEOUT_SEC 10
 #define CONTROL_STREAM_LINGER_TIMEOUT_SEC 2
@@ -172,6 +179,7 @@ static const short packetTypesGen3[] = {
     -1,     // Set Adaptive Triggers (unused)
     -1,     // Set player indicator LEDs (unused)
     -1,     // Set microphone mute LED (unused)
+    -1,     // Remote overlay menu (unused)
 };
 static const short packetTypesGen4[] = {
     0x0606, // Request IDR frame
@@ -189,6 +197,7 @@ static const short packetTypesGen4[] = {
     -1,     // Set Adaptive Triggers (unused)
     -1,     // Set player indicator LEDs (unused)
     -1,     // Set microphone mute LED (unused)
+    -1,     // Remote overlay menu (unused)
 };
 static const short packetTypesGen5[] = {
     0x0305, // Start A
@@ -206,6 +215,7 @@ static const short packetTypesGen5[] = {
     -1,     // Set Adaptive Triggers (unused)
     -1,     // Set player indicator LEDs (unused)
     -1,     // Set microphone mute LED (unused)
+    -1,     // Remote overlay menu (unused)
 };
 static const short packetTypesGen7[] = {
     0x0305, // Start A
@@ -223,6 +233,7 @@ static const short packetTypesGen7[] = {
     -1,     // Set Adaptive Triggers (unused)
     -1,     // Set player indicator LEDs (unused)
     -1,     // Set microphone mute LED (unused)
+    -1,     // Remote overlay menu (unused)
 };
 static const short packetTypesGen7Enc[] = {
     0x0302, // Request IDR frame
@@ -240,6 +251,7 @@ static const short packetTypesGen7Enc[] = {
     0x5503, // Set Adaptive Triggers (Sunshine protocol extension)
     0x5504, // Set player indicator LEDs (Sunshine protocol extension)
     0x5505, // Set microphone mute LED (fork protocol extension)
+    0x5506, // Remote overlay menu (fork protocol extension)
 };
 
 static const char requestIdrFrameGen3[] = { 0, 0 };
@@ -1058,6 +1070,13 @@ static void asyncCallbackThreadFunc(void* context) {
                                                       queuedCb->data.setMicLed.state);
             }
             break;
+        case IDX_REMOTE_OVERLAY_MENU:
+            // Every one counts (each button press is a change of state), so none are dropped
+            ListenerCallbacks.remoteOverlayMenu(queuedCb->data.remoteOverlayMenu.action,
+                                                queuedCb->data.remoteOverlayMenu.buttonFlags,
+                                                queuedCb->data.remoteOverlayMenu.leftStickX,
+                                                queuedCb->data.remoteOverlayMenu.leftStickY);
+            break;
         case IDX_DS_ADAPTIVE_TRIGGERS:
             ListenerCallbacks.setAdaptiveTriggers(queuedCb->data.dsAdaptiveTrigger.controllerNumber,
                                                   queuedCb->data.dsAdaptiveTrigger.eventFlags,
@@ -1084,7 +1103,8 @@ static bool needsAsyncCallback(unsigned short packetType) {
            packetType == packetTypes[IDX_HDR_INFO] ||
            packetType == packetTypes[IDX_DS_ADAPTIVE_TRIGGERS] ||
            packetType == packetTypes[IDX_SET_PLAYER_LEDS] ||
-           packetType == packetTypes[IDX_SET_MIC_LED];
+           packetType == packetTypes[IDX_SET_MIC_LED] ||
+           packetType == packetTypes[IDX_REMOTE_OVERLAY_MENU];
 }
 
 static void queueAsyncCallback(PNVCTL_ENET_PACKET_HEADER_V1 ctlHdr, int packetLength) {
@@ -1163,6 +1183,18 @@ static void queueAsyncCallback(PNVCTL_ENET_PACKET_HEADER_V1 ctlHdr, int packetLe
         BbGet8(&bb, &queuedCb->data.setMicLed.state);
 
         queuedCb->typeIndex = IDX_SET_MIC_LED;
+    }
+    else if (ctlHdr->type == packetTypes[IDX_REMOTE_OVERLAY_MENU]) {
+        uint16_t leftStickX = 0, leftStickY = 0;
+
+        BbGet8(&bb, &queuedCb->data.remoteOverlayMenu.action);
+        BbGet32(&bb, &queuedCb->data.remoteOverlayMenu.buttonFlags);
+        BbGet16(&bb, &leftStickX);
+        BbGet16(&bb, &leftStickY);
+        queuedCb->data.remoteOverlayMenu.leftStickX = (int16_t)leftStickX;
+        queuedCb->data.remoteOverlayMenu.leftStickY = (int16_t)leftStickY;
+
+        queuedCb->typeIndex = IDX_REMOTE_OVERLAY_MENU;
     }
     else {
         // Unhandled packet type from needsAsyncCallback()
@@ -1761,6 +1793,27 @@ int stopControlStream(void) {
     if (ctlSock != INVALID_SOCKET) {
         closeSocket(ctlSock);
         ctlSock = INVALID_SOCKET;
+    }
+
+    return 0;
+}
+
+int LiSendOverlayMenuState(bool open) {
+    uint8_t payload = open ? 1 : 0;
+
+    // Only Sunshine hosts take fork messages, and only over ENet
+    if (!IS_SUNSHINE() || AppVersionQuad[0] < 5 || stopping || peer == NULL) {
+        return -1;
+    }
+
+    if (!sendMessageAndForget(ML_OVERLAY_MENU_STATE_PTYPE,
+                              sizeof(payload),
+                              &payload,
+                              CTRL_CHANNEL_GENERIC,
+                              ENET_PACKET_FLAG_RELIABLE,
+                              false)) {
+        Limelog("Overlay menu state: Transaction failed: %d\n", (int)LastSocketError());
+        return -1;
     }
 
     return 0;

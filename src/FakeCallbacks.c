@@ -43,6 +43,7 @@ static void fakeClSetAdaptiveTriggers(uint16_t controllerNumber, uint8_t eventFl
 static void fakeClSetControllerLED(uint16_t controllerNumber, uint8_t r, uint8_t g, uint8_t b) {}
 static void fakeClSetControllerPlayerLEDs(uint16_t controllerNumber, uint8_t solidMask, uint8_t flashingMask, uint8_t ds5Leds) {}
 static void fakeClSetControllerMicLED(uint16_t controllerNumber, uint8_t state) {}
+static void fakeClRemoteOverlayMenu(uint8_t action, uint32_t buttonFlags, int16_t leftStickX, int16_t leftStickY) {}
 
 static CONNECTION_LISTENER_CALLBACKS fakeClCallbacks = {
     .stageStarting = fakeClStageStarting,
@@ -60,6 +61,7 @@ static CONNECTION_LISTENER_CALLBACKS fakeClCallbacks = {
     .setAdaptiveTriggers = fakeClSetAdaptiveTriggers,
     .setControllerPlayerLEDs = fakeClSetControllerPlayerLEDs,
     .setControllerMicLED = fakeClSetControllerMicLED,
+    .remoteOverlayMenu = fakeClRemoteOverlayMenu,
 };
 
 void fixupMissingCallbacks(PDECODER_RENDERER_CALLBACKS* drCallbacks, PAUDIO_RENDERER_CALLBACKS* arCallbacks,
@@ -155,6 +157,9 @@ void fixupMissingCallbacks(PDECODER_RENDERER_CALLBACKS* drCallbacks, PAUDIO_REND
         }
         if ((*clCallbacks)->setControllerMicLED == NULL) {
             (*clCallbacks)->setControllerMicLED = fakeClSetControllerMicLED;
+        }
+        if ((*clCallbacks)->remoteOverlayMenu == NULL) {
+            (*clCallbacks)->remoteOverlayMenu = fakeClRemoteOverlayMenu;
         }
     }
 }
