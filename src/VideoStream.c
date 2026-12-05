@@ -46,6 +46,8 @@ static PLT_MUTEX partialDeadlineLock;
 static bool partialDeadlineEnabled;
 static int64_t partialDeadlineOffsetUs;
 static int partialDeadlineMinPercent;
+static int partialGraceUs;
+static int partialGraceMinPercent;
 
 // Clock sync with this fork's Sunshine (see SS_CLOCK_SYNC_REQUEST). Requests go out from the
 // ping thread and replies come in on the receive thread, among the video packets.
@@ -125,6 +127,8 @@ void initializeVideoStream(void) {
     partialDeadlineEnabled = false;
     partialDeadlineOffsetUs = 0;
     partialDeadlineMinPercent = 0;
+    partialGraceUs = 0;
+    partialGraceMinPercent = 100;
     PltCreateMutex(&clockSyncLock);
     clockSyncSampleCount = 0;
     clockSyncNextSample = 0;
@@ -341,13 +345,22 @@ void LiSetPartialFrameDeadline(bool enabled, int64_t offsetUs, int minReceivedPe
     PltUnlockMutex(&partialDeadlineLock);
 }
 
-bool getPartialFrameDeadline(int64_t* offsetUs, int* minReceivedPercent) {
+void LiSetPartialFrameGrace(int graceUs, int minReceivedPercent) {
+    PltLockMutex(&partialDeadlineLock);
+    partialGraceUs = graceUs > 0 ? graceUs : 0;
+    partialGraceMinPercent = minReceivedPercent;
+    PltUnlockMutex(&partialDeadlineLock);
+}
+
+bool getPartialFrameDeadline(int64_t* offsetUs, int* minReceivedPercent, int* graceUs, int* graceMinPercent) {
     bool enabled;
 
     PltLockMutex(&partialDeadlineLock);
     enabled = partialDeadlineEnabled;
     *offsetUs = partialDeadlineOffsetUs;
     *minReceivedPercent = partialDeadlineMinPercent;
+    *graceUs = partialGraceUs;
+    *graceMinPercent = partialGraceMinPercent;
     PltUnlockMutex(&partialDeadlineLock);
 
     return enabled;

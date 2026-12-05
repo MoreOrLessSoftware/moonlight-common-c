@@ -621,6 +621,43 @@ bool RtpvGetPartialFrameDeadline(PRTP_VIDEO_QUEUE queue, uint64_t* deadlineUs) {
     return true;
 }
 
+// Reports when the frame last cut short would have been complete, 0 if it never was, and
+// stops following it
+static void closeCutFrameTail(PRTP_VIDEO_QUEUE queue) {
+    if (queue->cutTailActive) {
+        queue->cutTailActive = false;
+        reportCutFrameTail(queue->cutTailPresentationTimeUs, queue->cutTailCompleteUs);
+    }
+}
+
+// Counts a discarded packet of the frame last cut short, to find when the whole frame
+// would have been complete: each FEC block with as many packets in as it has data packets
+static void noteCutFrameTailPacket(PRTP_VIDEO_QUEUE queue, PNV_VIDEO_PACKET nvPacket) {
+    if (!queue->cutTailActive || queue->cutTailCompleteUs != 0 ||
+            nvPacket->frameIndex != queue->cutTailFrameNumber) {
+        return;
+    }
+
+    uint8_t block = (nvPacket->multiFecBlocks >> 4) & 0x3;
+    if (block > queue->cutTailLastBlock) {
+        return;
+    }
+
+    uint16_t needed = (uint16_t)((nvPacket->fecInfo & 0xFFC00000) >> 22);
+    if (queue->cutTailNeeded[block] == 0) {
+        queue->cutTailNeeded[block] = needed;
+    }
+    queue->cutTailReceived[block]++;
+
+    for (uint8_t i = 0; i <= queue->cutTailLastBlock; i++) {
+        if (queue->cutTailNeeded[i] == 0 || queue->cutTailReceived[i] < queue->cutTailNeeded[i]) {
+            return;
+        }
+    }
+
+    queue->cutTailCompleteUs = PltGetMicroseconds();
+}
+
 // Once an unfinished frame reaches its deadline, delivers what has arrived of it as a partial
 // frame and moves on to the next one, so the rest of it is discarded as it arrives. A frame
 // with too little of it here yet is left to complete late instead, as it would have without
@@ -632,17 +669,52 @@ void RtpvCheckPartialFrameDeadline(PRTP_VIDEO_QUEUE queue, uint64_t nowUs) {
         return;
     }
 
+    // A frame nearly complete gets a little longer, once, from its deadline. The receive
+    // thread waits for the deadline as it now stands (see RtpvGetPartialFrameDeadline()).
+    int receivedPercent = estimateReceivedPercent(queue);
+    if (!queue->partialGraced && queue->partialGraceUs > 0 && receivedPercent >= queue->partialGraceMinPercent) {
+        queue->partialGraced = true;
+        queue->partialDeadlineUs += (uint64_t)queue->partialGraceUs;
+        if (nowUs < queue->partialDeadlineUs) {
+            return;
+        }
+    }
+
     // Judged once per frame
     queue->partialDeadlineActive = false;
 
-    if (estimateReceivedPercent(queue) < queue->partialMinPercent) {
+    if (receivedPercent < queue->partialMinPercent) {
         return;
     }
+
+    // What is in of the frame, to follow the rest of it as it arrives. Blocks before the
+    // current one are complete, and the current one has the packets in its list. (Between
+    // blocks, the current block number is already the next one's, with none in yet.)
+    PRTPV_QUEUE_ENTRY first = queue->completedFecBlockList.head != NULL ?
+            queue->completedFecBlockList.head : queue->pendingFecBlockList.head;
+    uint64_t presentationTimeUs = first->presentationTimeUs;
+    uint32_t frameNumber = queue->currentFrameNumber;
+    uint8_t currentBlock = queue->multiFecCurrentBlockNumber;
+    uint8_t lastBlock = queue->multiFecLastBlockNumber;
+    uint16_t currentReceived = (uint16_t)queue->pendingFecBlockList.count;
+    uint16_t currentNeeded = queue->pendingFecBlockList.count != 0 ? (uint16_t)queue->bufferDataPackets : 0;
 
     if (submitPartialFrame(queue, true)) {
         queue->currentFrameNumber++;
         queue->multiFecCurrentBlockNumber = 0;
         queue->reportedLostFrame = false;
+
+        closeCutFrameTail(queue);
+        queue->cutTailActive = true;
+        queue->cutTailFrameNumber = frameNumber;
+        queue->cutTailPresentationTimeUs = presentationTimeUs;
+        queue->cutTailLastBlock = lastBlock;
+        queue->cutTailCompleteUs = 0;
+        for (uint8_t i = 0; i < 4; i++) {
+            bool complete = i < currentBlock;
+            queue->cutTailReceived[i] = complete ? 1 : (i == currentBlock ? currentReceived : 0);
+            queue->cutTailNeeded[i] = complete ? 1 : (i == currentBlock ? currentNeeded : 0);
+        }
     }
 }
 
@@ -681,7 +753,9 @@ int RtpvAddPacket(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int length, PRTPV_
 
 #ifndef LC_FUZZING
     if (isBefore16(nvPacket->frameIndex, queue->currentFrameNumber)) {
-        // Reject frames behind our current frame number
+        // Reject frames behind our current frame number, among them the rest of a frame
+        // cut short at its deadline
+        noteCutFrameTailPacket(queue, nvPacket);
         return RTPF_RET_REJECTED;
     }
 #endif
@@ -814,6 +888,12 @@ int RtpvAddPacket(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int length, PRTPV_
 
         queue->currentFrameNumber = nvPacket->frameIndex;
 
+        // A later frame has started, so the rest of the frame last cut short is in, if it
+        // ever will be
+        if (queue->cutTailActive && nvPacket->frameIndex != queue->cutTailFrameNumber) {
+            closeCutFrameTail(queue);
+        }
+
         // Tell the control stream logic about this frame, even if we don't end up
         // being able to reconstruct a full frame from it.
         connectionSawFrame(queue->currentFrameNumber);
@@ -839,15 +919,19 @@ int RtpvAddPacket(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int length, PRTPV_
         // presentationTimeUs it will be delivered with (see queuePacket()).
         if (fecCurrentBlockNumber == 0) {
             int64_t offsetUs;
-            int minPercent;
+            int minPercent, graceUs, graceMinPercent;
 
             queue->partialDeadlineActive = false;
-            if (packet->timestamp != 0 && partialFramesEnabled() && getPartialFrameDeadline(&offsetUs, &minPercent)) {
+            queue->partialGraced = false;
+            if (packet->timestamp != 0 && partialFramesEnabled() &&
+                    getPartialFrameDeadline(&offsetUs, &minPercent, &graceUs, &graceMinPercent)) {
                 int64_t deadlineUs = (int64_t)(((uint64_t)packet->timestamp * 1000) / PTS_DIVISOR) + offsetUs;
                 if (deadlineUs > 0) {
                     queue->partialDeadlineActive = true;
                     queue->partialDeadlineUs = (uint64_t)deadlineUs;
                     queue->partialMinPercent = minPercent;
+                    queue->partialGraceUs = graceUs;
+                    queue->partialGraceMinPercent = graceMinPercent;
                 }
             }
         }

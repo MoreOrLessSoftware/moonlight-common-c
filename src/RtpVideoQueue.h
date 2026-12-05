@@ -48,10 +48,28 @@ typedef struct _RTP_VIDEO_QUEUE {
     bool receivedOosData;
 
     // When the current frame is cut short if it hasn't completed (see
-    // LiSetPartialFrameDeadline()), and how much of it must have arrived by then
+    // LiSetPartialFrameDeadline()), and how much of it must have arrived by then. How much
+    // longer a frame nearly complete then may take (see LiSetPartialFrameGrace()), and
+    // whether it has had that time added to its deadline.
     bool partialDeadlineActive;
     uint64_t partialDeadlineUs;
     int partialMinPercent;
+    int partialGraceUs;
+    int partialGraceMinPercent;
+    bool partialGraced;
+
+    // The frame last cut short at its deadline, while the rest of it arrives and is
+    // discarded: how many packets of each FEC block are in, how many each needs (0 until
+    // one of its packets says), and when the whole frame would have been complete, 0 until
+    // then. Reported to the depacketizer once a later frame starts (see
+    // reportCutFrameTail()).
+    bool cutTailActive;
+    uint32_t cutTailFrameNumber;
+    uint64_t cutTailPresentationTimeUs;
+    uint8_t cutTailLastBlock;
+    uint16_t cutTailReceived[4];
+    uint16_t cutTailNeeded[4];
+    uint64_t cutTailCompleteUs;
 
     RTP_VIDEO_STATS stats; // the above values are short-lived, this tracks stats for the life of the queue
 } RTP_VIDEO_QUEUE, *PRTP_VIDEO_QUEUE;

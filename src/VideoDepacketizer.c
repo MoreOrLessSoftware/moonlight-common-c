@@ -28,6 +28,9 @@ static bool framePartial;
 static bool framePartialLate;
 static bool framePartialRecords;
 static int framePartialPercent;
+static bool cutTailPending;
+static uint64_t cutTailPresentationTimeUs;
+static uint64_t cutTailCompleteUs;
 
 #define DR_CLEANUP -1000
 
@@ -85,6 +88,9 @@ void initializeVideoDepacketizer(int pktSize) {
     framePartialLate = false;
     framePartialRecords = false;
     framePartialPercent = 0;
+    cutTailPending = false;
+    cutTailPresentationTimeUs = 0;
+    cutTailCompleteUs = 0;
     strictIdrFrameWait = !isReferenceFrameInvalidationEnabled();
 }
 
@@ -510,6 +516,10 @@ static void reassembleFrame(int frameNumber, bool frameIsLTR) {
             qdu->decodeUnit.partialLate = framePartial && framePartialLate;
             qdu->decodeUnit.partialPercent = framePartial ? framePartialPercent : 100;
             qdu->decodeUnit.partialRecords = framePartial && framePartialRecords;
+            qdu->decodeUnit.cutTailReported = cutTailPending;
+            qdu->decodeUnit.cutTailPresentationTimeUs = cutTailPending ? cutTailPresentationTimeUs : 0;
+            qdu->decodeUnit.cutTailCompleteUs = cutTailPending ? cutTailCompleteUs : 0;
+            cutTailPending = false;
 
             // Invoke the key frame callback if needed
             if (nalChainHead->bufferType != BUFFER_TYPE_PICDATA || qdu->decodeUnit.frameType == FRAME_TYPE_IDR) {
@@ -1139,6 +1149,15 @@ static void processRtpPayload(PNV_VIDEO_PACKET videoPacket, int length,
 
         reassembleFrame(frameIndex, extraFlags & NV_VIDEO_PACKET_EXTRA_FLAG_LTR_FRAME);
     }
+}
+
+// When a frame cut short at its deadline would have been complete, had the rest of it been
+// waited for, 0 if it never was. Carried on the next decode unit (see
+// DECODE_UNIT.cutTailReported). A later report replaces one not delivered yet.
+void reportCutFrameTail(uint64_t presentationTimeUs, uint64_t completeUs) {
+    cutTailPending = true;
+    cutTailPresentationTimeUs = presentationTimeUs;
+    cutTailCompleteUs = completeUs;
 }
 
 bool partialFramesEnabled(void) {

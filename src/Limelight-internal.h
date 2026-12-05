@@ -139,7 +139,8 @@ void queueRtpPacket(PRTPV_QUEUE_ENTRY queueEntry);
 bool partialFramesEnabled(void);
 void queuePartialFrame(PRTPV_QUEUE_ENTRY* shards, unsigned int shardCount, bool endsFrame, uint32_t frameIndex,
                        uint64_t receiveTimeUs, bool late, int receivedPercent);
-bool getPartialFrameDeadline(int64_t* offsetUs, int* minReceivedPercent);
+bool getPartialFrameDeadline(int64_t* offsetUs, int* minReceivedPercent, int* graceUs, int* graceMinPercent);
+void reportCutFrameTail(uint64_t presentationTimeUs, uint64_t completeUs);
 void stopVideoDepacketizer(void);
 void requestDecoderRefresh(void);
 void notifyFrameLost(unsigned int frameNumber, bool speculative);

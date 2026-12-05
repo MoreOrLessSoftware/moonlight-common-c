@@ -243,6 +243,15 @@ typedef struct _DECODE_UNIT {
     // arrived. Its records may be in any order, and BUFFER_TYPE_RECORD_START entries mark where
     // they start. Otherwise its blocks are in order.
     bool partialRecords;
+
+    // An earlier frame was cut short at its deadline (see LiSetPartialFrameDeadline()), and
+    // the rest of it has now arrived and been discarded, or has stopped arriving. That frame's
+    // presentationTimeUs, and when, on the LiGetMicroseconds() clock, enough of its packets
+    // were in for the whole frame, 0 if they never were. Reported once, on the next decode
+    // unit after a later frame starts arriving.
+    bool cutTailReported;
+    uint64_t cutTailPresentationTimeUs;
+    uint64_t cutTailCompleteUs;
 } DECODE_UNIT, *PDECODE_UNIT;
 
 // Specifies that the audio stream should be encoded in stereo (default)
@@ -1131,6 +1140,14 @@ const char* LiGetHostPyroWaveBitstreamId(void);
 // first packet arrives. Call it with enabled false to stop. Safe to call from any
 // thread while the video stream is running.
 void LiSetPartialFrameDeadline(bool enabled, int64_t offsetUs, int minReceivedPercent);
+
+// Gives a frame with at least minReceivedPercent of its data packets in at its deadline (see
+// LiSetPartialFrameDeadline()) up to graceUs more to complete before it is cut short. A
+// frame that nearly made it often needs only its last packet or two, a few microseconds
+// away, and cutting it then loses detail and gains nothing. Off (graceUs 0) by default.
+// Each frame takes the setting in force when its first packet arrives. Safe to call from
+// any thread while the video stream is running.
+void LiSetPartialFrameGrace(int graceUs, int minReceivedPercent);
 
 // Converts a frame's presentationTimeUs, the host's capture time, to the LiGetMicroseconds()
 // clock. This needs clock sync, which only this fork's Sunshine answers: the offset between
