@@ -32,6 +32,10 @@ static bool cutTailPending;
 static uint64_t cutTailPresentationTimeUs;
 static uint64_t cutTailCompleteUs;
 
+// The top half of a split frame (see CAPABILITY_SPLIT_FRAMES) went to the decoder, and its
+// bottom half is still arriving
+static bool splitBottomPending;
+
 #define DR_CLEANUP -1000
 
 #define CONSECUTIVE_DROP_LIMIT 120
@@ -67,7 +71,8 @@ typedef struct _LENTRY_INTERNAL {
 
 // Init
 void initializeVideoDepacketizer(int pktSize) {
-    LbqInitializeLinkedBlockingQueue(&decodeUnitQueue, 15);
+    // A split frame comes as two decode units, so the queue holds as many frames either way
+    LbqInitializeLinkedBlockingQueue(&decodeUnitQueue, (VideoCallbacks.capabilities & CAPABILITY_SPLIT_FRAMES) ? 30 : 15);
 
     nextFrameNumber = 1;
     startFrameNumber = 0;
@@ -75,6 +80,7 @@ void initializeVideoDepacketizer(int pktSize) {
     waitingForIdrFrame = true;
     waitingForRefInvalFrame = false;
     lastPacketInStream = UINT32_MAX;
+    splitBottomPending = false;
     decodingFrame = false;
     syntheticPtsBaseUs = 0;
     frameHostProcessingLatency = 0;
@@ -482,7 +488,9 @@ static bool isIdrFrameStart(PBUFFER_DESC buffer) {
 }
 
 // Reassemble the frame with the given frame number
-static void reassembleFrame(int frameNumber, bool frameIsLTR) {
+// Hands the frame's data to the decoder. splitPart says which half of a split frame it is,
+// 0 for a whole frame (see DECODE_UNIT.splitPart). Returns whether it was handed over.
+static bool reassembleFrame(int frameNumber, bool frameIsLTR, int splitPart) {
     if (nalChainHead != NULL) {
         QUEUED_DECODE_UNIT qduDS;
         PQUEUED_DECODE_UNIT qdu;
@@ -516,15 +524,24 @@ static void reassembleFrame(int frameNumber, bool frameIsLTR) {
             qdu->decodeUnit.partialLate = framePartial && framePartialLate;
             qdu->decodeUnit.partialPercent = framePartial ? framePartialPercent : 100;
             qdu->decodeUnit.partialRecords = framePartial && framePartialRecords;
-            qdu->decodeUnit.cutTailReported = cutTailPending;
-            qdu->decodeUnit.cutTailPresentationTimeUs = cutTailPending ? cutTailPresentationTimeUs : 0;
-            qdu->decodeUnit.cutTailCompleteUs = cutTailPending ? cutTailCompleteUs : 0;
-            cutTailPending = false;
+            qdu->decodeUnit.splitPart = splitPart;
 
-            // Invoke the key frame callback if needed
+            // A cut frame's tail is reported with whole frames, so a split frame's top half
+            // leaves it for the bottom half
+            bool reportCutTail = cutTailPending && splitPart != 1;
+            qdu->decodeUnit.cutTailReported = reportCutTail;
+            qdu->decodeUnit.cutTailPresentationTimeUs = reportCutTail ? cutTailPresentationTimeUs : 0;
+            qdu->decodeUnit.cutTailCompleteUs = reportCutTail ? cutTailCompleteUs : 0;
+            if (reportCutTail) {
+                cutTailPending = false;
+            }
+
+            // Invoke the key frame callback if needed, once per frame
             if (nalChainHead->bufferType != BUFFER_TYPE_PICDATA || qdu->decodeUnit.frameType == FRAME_TYPE_IDR) {
                 qdu->decodeUnit.frameType = FRAME_TYPE_IDR;
-                notifyKeyFrameReceived();
+                if (splitPart != 1) {
+                    notifyKeyFrameReceived();
+                }
             }
             else {
                 qdu->decodeUnit.frameType = FRAME_TYPE_PFRAME;
@@ -553,13 +570,18 @@ static void reassembleFrame(int frameNumber, bool frameIsLTR) {
 
                     // Request an IDR frame to recover
                     LiRequestIdrFrame();
-                    return;
+                    return false;
                 }
             }
             else {
                 // Submit the frame to the decoder
                 validateDecodeUnitForPlayback(&qdu->decodeUnit);
                 LiCompleteVideoFrame(qdu, VideoCallbacks.submitDecodeUnit(&qdu->decodeUnit));
+            }
+
+            // The rest of a split frame is still to come
+            if (splitPart == 1) {
+                return true;
             }
 
             // Notify the control connection. A partial frame wasn't received complete.
@@ -572,8 +594,11 @@ static void reassembleFrame(int frameNumber, bool frameIsLTR) {
 
             // Move the start of our (potential) RFI window to the next frame
             startFrameNumber = nextFrameNumber;
+            return true;
         }
     }
+
+    return false;
 }
 
 static int getBufferFlags(char* data, int length) {
@@ -776,6 +801,7 @@ static void processRtpPayload(PNV_VIDEO_PACKET videoPacket, int length,
     uint8_t flags;
     uint8_t extraFlags;
     bool firstPacket, lastPacket;
+    bool splitFrame, splitTopEnd, splitBottomStart, auStart;
     uint32_t streamPacketIndex;
     uint8_t fecCurrentBlockNumber;
     uint8_t fecLastBlockNumber;
@@ -796,6 +822,14 @@ static void processRtpPayload(PNV_VIDEO_PACKET videoPacket, int length,
     firstPacket = isFirstPacket(flags, fecCurrentBlockNumber);
     lastPacket = (flags & FLAG_EOF) && fecCurrentBlockNumber == fecLastBlockNumber;
 
+    // A split frame's top half ends with the last packet of its last block, and its bottom
+    // half starts with the next block, without a frame header (see CAPABILITY_SPLIT_FRAMES)
+    splitFrame = (extraFlags & NV_VIDEO_PACKET_EXTRA_FLAG_SPLIT_FRAME) && fecLastBlockNumber == 3 &&
+            (NegotiatedVideoFormat & (VIDEO_FORMAT_MASK_H264 | VIDEO_FORMAT_MASK_H265));
+    splitTopEnd = splitFrame && (flags & FLAG_EOF) && fecCurrentBlockNumber == SPLIT_FRAME_TOP_LAST_BLOCK;
+    splitBottomStart = splitFrame && (flags & FLAG_SOF) && fecCurrentBlockNumber == SPLIT_FRAME_TOP_LAST_BLOCK + 1;
+    auStart = firstPacket || splitBottomStart;
+
     LC_ASSERT_VT((flags & ~(FLAG_SOF | FLAG_EOF | FLAG_CONTAINS_PIC_DATA)) == 0);
 
     streamPacketIndex = videoPacket->streamPacketIndex;
@@ -812,6 +846,7 @@ static void processRtpPayload(PNV_VIDEO_PACKET videoPacket, int length,
             (!(flags & FLAG_SOF) && streamPacketIndex != U24(lastPacketInStream + 1))) {
         Limelog("Depacketizer detected corrupt frame: %d", frameIndex);
         decodingFrame = false;
+        splitBottomPending = false;
         nextFrameNumber = frameIndex + 1;
         dropFrameState();
         if (waitingForIdrFrame) {
@@ -829,6 +864,16 @@ static void processRtpPayload(PNV_VIDEO_PACKET videoPacket, int length,
     // Check sequencing of this frame to ensure we didn't
     // miss one in between
     if (firstPacket) {
+        // A split frame whose bottom half never came. The queue reports its loss. If it was a
+        // key frame, the bottom half's decoder never got one, so only another key frame will do.
+        if (splitBottomPending) {
+            splitBottomPending = false;
+            decodingFrame = false;
+            if (frameType == FRAME_TYPE_IDR) {
+                waitingForIdrFrame = true;
+            }
+        }
+
         // Make sure this is the next consecutive frame
         if (isBefore32(nextFrameNumber, frameIndex)) {
             if (nextFrameNumber + 1 == frameIndex) {
@@ -996,47 +1041,48 @@ static void processRtpPayload(PNV_VIDEO_PACKET videoPacket, int length,
             currentPos.offset += frameHeaderSize;
             currentPos.length -= frameHeaderSize;
         }
-
-        // We only parse H.264 and HEVC at the NALU level
-        if (NegotiatedVideoFormat & (VIDEO_FORMAT_MASK_H264 | VIDEO_FORMAT_MASK_H265)) {
-            // The Annex B NALU start prefix must be next
-            if (!getAnnexBStartSequence(&currentPos, NULL)) {
-                // If we aren't starting on a start prefix, something went wrong.
-                LC_ASSERT_VT(false);
-
-                // For release builds, we will try to recover by searching for one.
-                // This mimics the way most decoders handle this situation.
-                skipToNextNal(&currentPos);
-            }
-
-            // If an AUD NAL is prepended to this frame data, remove it.
-            // Other parts of this code are not prepared to deal with a
-            // NAL of that type, so stripping it is the easiest option.
-            if (isAccessUnitDelimiter(&currentPos)) {
-                skipToNextNal(&currentPos);
-            }
-
-            // There may be one or more SEI NAL units prepended to the
-            // frame data *after* the (optional) AUD.
-            while (isSeiNal(&currentPos)) {
-                skipToNextNal(&currentPos);
-            }
-        }
     }
     else {
         // There is no frame header on later packets
         frameHeaderSize = 0;
     }
 
+    // We only parse H.264 and HEVC at the NALU level. An access unit starts the frame, and
+    // the bottom half of a split frame.
+    if (auStart && currentPos.length > 0 && (NegotiatedVideoFormat & (VIDEO_FORMAT_MASK_H264 | VIDEO_FORMAT_MASK_H265))) {
+        // The Annex B NALU start prefix must be next
+        if (!getAnnexBStartSequence(&currentPos, NULL)) {
+            // If we aren't starting on a start prefix, something went wrong.
+            LC_ASSERT_VT(false);
+
+            // For release builds, we will try to recover by searching for one.
+            // This mimics the way most decoders handle this situation.
+            skipToNextNal(&currentPos);
+        }
+
+        // If an AUD NAL is prepended to this frame data, remove it.
+        // Other parts of this code are not prepared to deal with a
+        // NAL of that type, so stripping it is the easiest option.
+        if (isAccessUnitDelimiter(&currentPos)) {
+            skipToNextNal(&currentPos);
+        }
+
+        // There may be one or more SEI NAL units prepended to the
+        // frame data *after* the (optional) AUD.
+        while (isSeiNal(&currentPos)) {
+            skipToNextNal(&currentPos);
+        }
+    }
+
     if (NegotiatedVideoFormat & (VIDEO_FORMAT_MASK_H264 | VIDEO_FORMAT_MASK_H265)) {
-        if (firstPacket && isIdrFrameStart(&currentPos)) {
+        if (auStart && isIdrFrameStart(&currentPos)) {
             // SPS and PPS prefix is padded between NALs, so we must decode it with the slow path
             processAvcHevcRtpPayloadSlow(&currentPos, existingEntry);
         }
         else {
             // Intel's H.264 Media Foundation encoder prepends a PPS to each P-frame.
             // Skip it to avoid confusing clients.
-            if (firstPacket && isPictureParameterSetNal(&currentPos)) {
+            if (auStart && isPictureParameterSetNal(&currentPos)) {
                 skipToNextNal(&currentPos);
             }
 
@@ -1094,7 +1140,22 @@ static void processRtpPayload(PNV_VIDEO_PACKET videoPacket, int length,
         queueFragment(existingEntry, currentPos.data, currentPos.offset, currentPos.length);
     }
 
+    if (splitTopEnd) {
+        // The top half can be decoded while the bottom half arrives. If the frame will be
+        // dropped when it ends (see below), it isn't handed over.
+        if (waitingForIdrFrame || waitingForRefInvalFrame || (dropStatePending && frameType != FRAME_TYPE_IDR)) {
+            cleanupFrameState();
+        }
+        else if (reassembleFrame(frameIndex, false, 1)) {
+            splitBottomPending = true;
+        }
+    }
+
     if (lastPacket) {
+        // Whether a split frame's top half went to the decoder
+        bool splitTopDelivered = splitBottomPending;
+        splitBottomPending = false;
+
         // Move on to the next frame
         decodingFrame = false;
         nextFrameNumber = frameIndex + 1;
@@ -1147,7 +1208,22 @@ static void processRtpPayload(PNV_VIDEO_PACKET videoPacket, int length,
             }
         }
 
-        reassembleFrame(frameIndex, extraFlags & NV_VIDEO_PACKET_EXTRA_FLAG_LTR_FRAME);
+        if (splitFrame) {
+            // The bottom half only goes to the decoder after its top half
+            if (!splitTopDelivered) {
+                Limelog("Dropping the bottom half of split frame %u without its top half\n", frameIndex);
+                dropFrameState();
+                if (waitingForIdrFrame) {
+                    LiRequestIdrFrame();
+                }
+                else {
+                    connectionDetectedFrameLoss(startFrameNumber, frameIndex);
+                }
+                return;
+            }
+        }
+
+        reassembleFrame(frameIndex, extraFlags & NV_VIDEO_PACKET_EXTRA_FLAG_LTR_FRAME, splitFrame ? 2 : 0);
     }
 }
 
@@ -1349,7 +1425,7 @@ void queuePartialFrame(PRTPV_QUEUE_ENTRY* shards, unsigned int shardCount, bool 
     framePartialLate = late;
     framePartialPercent = receivedPercent;
     framePartialRecords = criticalPackets != 0;
-    reassembleFrame(frameIndex, false);
+    reassembleFrame(frameIndex, false, 0);
     framePartial = false;
 
     // In case the frame couldn't be queued
@@ -1363,6 +1439,16 @@ void queuePartialFrame(PRTPV_QUEUE_ENTRY* shards, unsigned int shardCount, bool 
 void notifyFrameLost(unsigned int frameNumber, bool speculative) {
     // We may not invalidate frames that we've already received
     LC_ASSERT(frameNumber >= startFrameNumber);
+
+    // A split frame whose top half went to the decoder won't be finished. If it was a key
+    // frame, the bottom half's decoder never got one, so only another key frame will do.
+    if (splitBottomPending) {
+        splitBottomPending = false;
+        decodingFrame = false;
+        if (frameType == FRAME_TYPE_IDR) {
+            waitingForIdrFrame = true;
+        }
+    }
 
     // Drop state and determine if we need an IDR frame or if RFI is okay
     dropFrameState();

@@ -524,6 +524,26 @@ static void stageCompleteFecBlock(PRTP_VIDEO_QUEUE queue) {
     }
 }
 
+// Whether the FEC block just completed ends the top half of a split frame (see
+// CAPABILITY_SPLIT_FRAMES). Only data packets are looked at: a parity packet's extra flags
+// aren't set.
+static bool completedSplitTopHalf(PRTP_VIDEO_QUEUE queue) {
+    if (queue->multiFecLastBlockNumber != 3 ||
+            queue->multiFecCurrentBlockNumber != SPLIT_FRAME_TOP_LAST_BLOCK ||
+            queue->completedFecBlockList.tail == NULL) {
+        return false;
+    }
+
+    PRTP_PACKET packet = queue->completedFecBlockList.tail->packet;
+    int dataOffset = sizeof(*packet);
+    if (packet->header & FLAG_EXTENSION) {
+        dataOffset += 4; // 2 additional fields
+    }
+
+    PNV_VIDEO_PACKET nvPacket = (PNV_VIDEO_PACKET)(((char*)packet) + dataOffset);
+    return (nvPacket->extraFlags & NV_VIDEO_PACKET_EXTRA_FLAG_SPLIT_FRAME) != 0;
+}
+
 static void submitCompletedFrame(PRTP_VIDEO_QUEUE queue) {
     while (queue->completedFecBlockList.count > 0) {
         PRTPV_QUEUE_ENTRY entry = queue->completedFecBlockList.head;
@@ -1009,6 +1029,12 @@ int RtpvAddPacket(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int length, PRTPV_
             // If we're not yet at the last FEC block for this frame, move on to the next block.
             // Otherwise, the frame is complete and we can move on to the next frame.
             if (queue->multiFecCurrentBlockNumber < queue->multiFecLastBlockNumber) {
+                // The top half of a split frame goes to the depacketizer now, to be decoded
+                // while the bottom half is still arriving
+                if (completedSplitTopHalf(queue)) {
+                    submitCompletedFrame(queue);
+                }
+
                 // Move on to the next FEC block for this frame
                 queue->multiFecCurrentBlockNumber++;
             }

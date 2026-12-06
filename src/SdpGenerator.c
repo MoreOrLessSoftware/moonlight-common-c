@@ -401,6 +401,12 @@ static PSDP_OPTION getAttributesList(char*urlSafeAddr) {
         err |= addAttributeString(&optionHead, "x-ml-video.sendRateMbps", payloadStr);
     }
 
+    // Tell this fork's Sunshine we can take frames encoded as two halves
+    if (IS_SUNSHINE() && (VideoCallbacks.capabilities & CAPABILITY_SPLIT_FRAMES) &&
+            (NegotiatedVideoFormat & (VIDEO_FORMAT_MASK_H264 | VIDEO_FORMAT_MASK_H265))) {
+        err |= addAttributeString(&optionHead, "x-ml-video.splitFrame", "1");
+    }
+
     // Ask this fork's Sunshine not to add slices to the ones we ask for below
     if (IS_SUNSHINE() && StreamConfig.exactSlicesPerFrame) {
         err |= addAttributeString(&optionHead, "x-ml-video.exactSlices", "1");

@@ -23,6 +23,11 @@ typedef struct _ENC_VIDEO_HEADER {
 #define FLAG_SOF 0x4
 
 #define NV_VIDEO_PACKET_EXTRA_FLAG_LTR_FRAME 0x1
+// Split frame (this fork's Sunshine, see CAPABILITY_SPLIT_FRAMES): set on every packet of a frame
+// encoded as two halves, sent in 4 FEC blocks. Blocks 0 and 1 hold the top half, after the frame
+// header, and blocks 2 and 3 the bottom half, each half a complete access unit.
+#define NV_VIDEO_PACKET_EXTRA_FLAG_SPLIT_FRAME 0x40
+#define SPLIT_FRAME_TOP_LAST_BLOCK 1
 // PyroWave record framing (nonary host): the packet's frame data starts with a record
 #define NV_VIDEO_PACKET_EXTRA_FLAG_PYROWAVE_RECORD_START 0x80
 

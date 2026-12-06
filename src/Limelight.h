@@ -252,6 +252,14 @@ typedef struct _DECODE_UNIT {
     bool cutTailReported;
     uint64_t cutTailPresentationTimeUs;
     uint64_t cutTailCompleteUs;
+
+    // Which half of a split frame this is (see CAPABILITY_SPLIT_FRAMES): 0 for a whole frame,
+    // 1 for the top half, 2 for the bottom half. The halves are separate streams, each
+    // decodable on its own decoder, and both carry the frame's frameNumber. The top half is
+    // delivered as soon as it arrives, while the bottom half may still be on its way. A
+    // bottom half always follows its top half, but a top half may have no bottom half if the
+    // rest of the frame was lost.
+    int splitPart;
 } DECODE_UNIT, *PDECODE_UNIT;
 
 // Specifies that the audio stream should be encoded in stereo (default)
@@ -350,6 +358,13 @@ typedef struct _DECODE_UNIT {
 // packets the host announced as holding the coarsest wavelet level arrived (see
 // DECODE_UNIT.partialRecords). This flag is only valid on video renderers.
 #define CAPABILITY_PARTIAL_FRAMES 0x80
+
+// If set in the video renderer capabilities field, this fork's Sunshine may encode each H.264 or
+// HEVC frame as two halves, top and bottom, on two encoders, if it is set to. Each half arrives
+// as its own decode unit (see DECODE_UNIT.splitPart), the top half while the bottom half is still
+// being encoded and sent, so the two can be decoded on separate decoders at overlapping times.
+// The renderer joins the halves into one picture. This flag is only valid on video renderers.
+#define CAPABILITY_SPLIT_FRAMES 0x100
 
 // If set in the video renderer capabilities field, this macro specifies that the renderer
 // supports slicing to increase decoding performance. The parameter specifies the desired
